@@ -150,6 +150,24 @@
         <button data-mode="fade">Fade</button>
         <button data-mode="rainbow">Rainbow</button>
         <button data-mode="cycle">Smooth Cycle</button>
+        <button data-mode="music" style="grid-column: span 3; border-color:#7c3aed">♫ Music Beat Sync (Mic)</button>
+      </div>
+      <div class="slider-block" id="musicWrap" style="display:none; background:#0f1320; border:1px solid #2b244b; border-radius:12px; padding:10px; margin-top:10px">
+        <div class="row">
+          <span id="beatBadge" class="badge" style="display:inline-block; background:#1e2235; border-color:#334155; color:#94a3b8">BEAT</span>
+          <div style="flex:1; height:12px; background:#181c2b; border-radius:8px; overflow:hidden">
+            <div id="meterFill" style="height:100%; width:4%; background:var(--glow); transition:width 40ms"></div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px; gap:6px">
+          <button id="mStyleBeat" class="active" style="flex:1">Beat Colors</button>
+          <button id="mStylePulse" style="flex:1">Color Pulse</button>
+        </div>
+        <div class="row between" style="margin-top:8px">
+          <span class="sub" style="color:#cbd5e1">Sensitivity</span>
+          <strong id="sensVal">62%</strong>
+        </div>
+        <input type="range" id="sensSlider" min="1" max="100" value="62" />
       </div>
       <div class="slider-block" id="speedWrap" style="display:none">
         <div class="row between">
@@ -194,6 +212,8 @@
     let baseRgb = [255, 45, 85], brightness = 100, isOff = false;
     let mode = 'solid', speed = 120, company = 0x00, artist = 0x00;
     let inFlight = false, pendingLight = null, lastSend = 0, cycleTimer = null, cycleHue = 0;
+    let audioCtx = null, micStream = null, analyser = null, musicRaf = null;
+    let musicStyle = 'beat', musicSens = 62, bassHist = [], lastBeatAt = 0, beatPulse = 0, beatHue = 350;
 
     if (!navigator.bluetooth) document.getElementById('btWarn').style.display = 'block';
 
@@ -254,6 +274,10 @@
 
     function stopCycle() {
       if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+      if (musicRaf) { cancelAnimationFrame(musicRaf); musicRaf = null; }
+      if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+      if (audioCtx) { audioCtx.close().catch(()=>{}); audioCtx = null; }
+      analyser = null;
     }
 
     function updateReadout() {
@@ -351,13 +375,75 @@
       mode = m;
       document.querySelectorAll('#modesGrid button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
       document.getElementById('speedWrap').style.display = (m === 'rainbow' || m === 'cycle') ? 'block' : 'none';
+      document.getElementById('musicWrap').style.display = (m === 'music') ? 'block' : 'none';
     }
+
+    async function startWebMusicSync() {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = audioCtx.createMediaStreamSource(micStream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const freq = new Uint8Array(analyser.frequencyBinCount);
+        bassHist = []; lastBeatAt = 0; beatPulse = 0;
+
+        const tick = () => {
+          if (mode !== 'music' || !analyser) return;
+          analyser.getByteFrequencyData(freq);
+          let bass = 0;
+          for (let i = 1; i <= 8; i++) bass += freq[i];
+          bass /= (8 * 255);
+          const avg = bassHist.length ? bassHist.reduce((a,b)=>a+b,0) / bassHist.length : 0;
+          const mult = 1.8 - (musicSens / 100) * 0.65;
+          const floor = 0.14 - (musicSens / 100) * 0.09;
+          const now = performance.now();
+          const isBeat = bassHist.length >= 8 && bass > Math.max(avg * mult, floor) && (now - lastBeatAt > 165);
+          bassHist.push(bass);
+          if (bassHist.length > 26) bassHist.shift();
+          if (isBeat) {
+            lastBeatAt = now; beatPulse = 1;
+            if (musicStyle === 'beat') {
+              beatHue = (beatHue + 65 + Math.random() * 140) % 360;
+              thumbHue = beatHue; thumbSat = 1;
+              baseRgb = hsvToRgb(beatHue, 1, 1);
+              drawWheel(); updateReadout();
+            }
+          } else {
+            beatPulse *= 0.84;
+          }
+          const level = Math.min(1, bass * 1.4 + beatPulse * 0.5);
+          document.getElementById('meterFill').style.width = Math.max(4, Math.round(level * 100)) + '%';
+          const badge = document.getElementById('beatBadge');
+          badge.style.background = beatPulse > 0.55 ? 'var(--glow)' : '#1e2235';
+          badge.style.color = beatPulse > 0.55 ? '#fff' : '#94a3b8';
+
+          if (lightChar && !isOff) {
+            const f = (0.10 + 0.90 * Math.min(1, beatPulse * 0.85 + bass * 0.35)) * (brightness / 100);
+            const p = new Uint8Array([1, company, artist, Math.round(baseRgb[0]*f), Math.round(baseRgb[1]*f), Math.round(baseRgb[2]*f), 1, 0x2c]);
+            sendLightCoalesced(p);
+          }
+          musicRaf = requestAnimationFrame(tick);
+        };
+        musicRaf = requestAnimationFrame(tick);
+        log('Web Music Sync active (Microphone).');
+      } catch (e) {
+        log('Mic error: ' + e.message);
+        setModeUI('solid');
+      }
+    }
+
+    document.getElementById('mStyleBeat').onclick = () => { musicStyle = 'beat'; mStyleBeat.classList.add('active'); mStylePulse.classList.remove('active'); };
+    document.getElementById('mStylePulse').onclick = () => { musicStyle = 'pulse'; mStylePulse.classList.add('active'); mStyleBeat.classList.remove('active'); };
+    document.getElementById('sensSlider').oninput = e => { musicSens = Number(e.target.value); document.getElementById('sensVal').textContent = musicSens + '%'; };
 
     document.querySelectorAll('#modesGrid button').forEach(btn => {
       btn.onclick = () => {
         stopCycle(); isOff = false;
         setModeUI(btn.dataset.mode);
         if (mode === 'rainbow') sendRainbow();
+        else if (mode === 'music') startWebMusicSync();
         else if (mode === 'cycle') {
           cycleHue = thumbHue;
           cycleTimer = setInterval(() => {

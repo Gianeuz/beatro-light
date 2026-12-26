@@ -7,6 +7,10 @@ An offline **Android app** (plus a bonus **Chrome Web Bluetooth** page) to manua
 - **One-Tap BLE Scan & Auto-Reconnect** — Highlights BEATRO wristbands (`BLB-*`, `8ec91001`) and remembers your last paired bracelet for instant reconnection.
 - **NFC Tap-to-Connect** — While the app is open, tap your bracelet's NFC coil to the back of your phone to read its embedded BLE MAC (`Record 1`) and connect automatically.
 - **Live Color Wheel & Swatches** — Smooth touch HSV color wheel, brightness slider (`0%–100%`), 12 quick concert presets, White/OFF toggles, and saved favorite colors.
+- **Music Beat Sync (`♫ Music Sync`)** — Syncs your bracelet in real time to songs playing on your phone (Spotify, YouTube Music, etc.):
+  - **Phone Audio mode** taps Android's audio output mix (`Visualizer(0)`) so it works even with headphones!
+  - **Microphone fallback** listens via a bass-filtered PCM beat detector for speakers & live music.
+  - **3 reactive styles** (**Beat Colors**, **Color Pulse**, **Smooth Meter**), live beat meter, adjustable sensitivity, and background foreground-service keep-alive so it keeps pulsing while you switch music apps.
 - **Hardware & Live Effects**:
   - On-bracelet modes: **Solid** (`0x01`), **Strobe** (`0x02`), **Breathe** (`0x03`), **Fade** (`0x04`), and **Native Rainbow** (`8ec91004` `0x71` with speed & brightness control).
   - App-driven modes: **Smooth Cycle**, **Party Hop**, and **Beat Tap** (tap in rhythm to pulse to music).
@@ -15,7 +19,7 @@ An offline **Android app** (plus a bonus **Chrome Web Bluetooth** page) to manua
 
 ## Download & Install (Android)
 
-1. Download **`BeatroLight-v1.0.1.apk`** from the [Releases](../../releases) page.
+1. Download **`BeatroLight-v1.1.0.apk`** from the [Releases](../../releases) page.
 2. Transfer/open it on your Android phone (Android 8.0 / API 26+) and install it.
 3. Put your BEATRO bracelet into Bluetooth pairing mode (hold or double-click the button until it blinks blue), open **Beatro Light**, and tap **Scan** (or tap the bracelet's NFC coil to the back of your phone).
 

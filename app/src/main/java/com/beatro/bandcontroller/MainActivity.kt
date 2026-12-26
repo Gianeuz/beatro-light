@@ -22,6 +22,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -43,7 +44,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
-class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
+class MainActivity : AppCompatActivity(), BeatroBleManager.Listener, MusicBeatSyncEngine.Listener {
 
     private enum class ActiveMode(val label: String) {
         SOLID("Solid"),
@@ -53,10 +54,12 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         NATIVE_RAINBOW("Rainbow"),
         APP_CYCLE("Smooth Cycle"),
         APP_PARTY("Party Hop"),
-        BEAT_TAP("Beat Tap")
+        BEAT_TAP("Beat Tap"),
+        MUSIC_SYNC("♫ Music Sync")
     }
 
     private lateinit var ble: BeatroBleManager
+    private lateinit var musicEngine: MusicBeatSyncEngine
     private lateinit var prefs: SharedPreferences
     private var nfcAdapter: NfcAdapter? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -68,6 +71,12 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
     private var isLightOff = false
     private var activeMode = ActiveMode.SOLID
     private var effectSpeed = 120 // 1..255
+    private var musicSource = AudioSyncSource.PHONE_AUDIO
+    private var musicStyle = MusicSyncStyle.PARTY_BEAT
+    private var musicSensitivity = 62 // 1..100
+    private var lastMusicHue = 350f
+    private var lastMusicSentBright = -1
+    private var lastMusicSentColor = 0
     private var companyId = BeatroProtocol.DEFAULT_COMPANY
     private var artistId = BeatroProtocol.DEFAULT_ARTIST
     private var paramP1 = BeatroProtocol.DEFAULT_P1
@@ -100,6 +109,15 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
     private lateinit var speedValueText: TextView
     private lateinit var speedSeek: SeekBar
     private lateinit var beatTapPad: Button
+    private lateinit var musicSyncPanel: LinearLayout
+    private lateinit var musicBeatBadge: TextView
+    private lateinit var musicMeterFill: View
+    private lateinit var musicStatusText: TextView
+    private lateinit var musicSrcPhoneBtn: Button
+    private lateinit var musicSrcMicBtn: Button
+    private val musicStyleButtons = LinkedHashMap<MusicSyncStyle, Button>()
+    private lateinit var musicSensValueText: TextView
+    private lateinit var musicSensSeek: SeekBar
     private lateinit var favoritesContainer: LinearLayout
     private lateinit var favoritesRow: LinearLayout
     private lateinit var labToggleBtn: Button
@@ -139,6 +157,18 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
     ) {
         if (ble.isBluetoothEnabled()) {
             openScanDialogAndScan()
+        }
+    }
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startMusicSyncNow()
+        } else {
+            toast("Audio permission is required for Music Beat Sync.")
+            activeMode = ActiveMode.SOLID
+            updateModeButtons()
         }
     }
 
@@ -192,14 +222,19 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         paramP1 = prefs.getInt("p1", BeatroProtocol.DEFAULT_P1)
         paramP2 = prefs.getInt("p2", BeatroProtocol.DEFAULT_P2)
         sendGoodbyeOnDisconnect = prefs.getBoolean("goodbye_disconnect", false)
+        musicSensitivity = prefs.getInt("music_sens", 62)
 
         ble = BeatroBleManager(this, this)
+        musicEngine = MusicBeatSyncEngine(this).apply {
+            sensitivity = musicSensitivity
+        }
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
 
         setContentView(buildUi())
         refreshReconnectButton()
         refreshFavoritesRow()
         updateModeButtons()
+        updateMusicSyncControls()
         updateColorReadouts(currentBaseColor)
         updateCompanyChips()
         handleNfcIntent(intent)
@@ -627,7 +662,7 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         card.addView(sectionHeader("Modes & Effects"))
 
         val grid = GridLayout(this).apply {
-            columnCount = 4
+            columnCount = 3
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -719,6 +754,154 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
             setOnClickListener { triggerBeatTapPulse() }
         }
         card.addView(beatTapPad)
+
+        // Music Sync live controls panel (shown when Music Sync mode selected)
+        musicSyncPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#0F1320", 14, "#2B244B", 1)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+
+        // Beat badge + live audio level bar
+        val meterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        musicBeatBadge = TextView(this).apply {
+            text = "BEAT"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = roundedBg("#1E2235", 8, "#334155", 1)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) }
+        }
+        val meterTrack = FrameLayout(this).apply {
+            background = roundedBg("#181C2B", 8, "#262D42", 1)
+            layoutParams = LinearLayout.LayoutParams(0, dp(14), 1f)
+        }
+        musicMeterFill = View(this).apply {
+            background = roundedBgColor(currentBaseColor, 8)
+            layoutParams = FrameLayout.LayoutParams(dp(4), FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        meterTrack.addView(musicMeterFill)
+        meterRow.addView(musicBeatBadge)
+        meterRow.addView(meterTrack)
+        musicSyncPanel.addView(meterRow)
+
+        musicStatusText = TextView(this).apply {
+            text = "Play music on Spotify, YouTube Music, or any player!"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        musicSyncPanel.addView(musicStatusText)
+
+        // Source selector: Phone Audio vs Microphone
+        val srcRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val srcLabel = TextView(this).apply {
+            text = "Source:"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        }
+        musicSrcPhoneBtn = smallPillButton("Phone Audio", "#1D4ED8", "#FFFFFF") {
+            switchMusicSource(AudioSyncSource.PHONE_AUDIO)
+        }
+        musicSrcMicBtn = smallPillButton("Microphone", "#1E293B", "#CBD5E1") {
+            switchMusicSource(AudioSyncSource.MICROPHONE)
+        }
+        srcRow.addView(srcLabel)
+        srcRow.addView(musicSrcPhoneBtn)
+        srcRow.addView(hSpacer(6))
+        srcRow.addView(musicSrcMicBtn)
+        musicSyncPanel.addView(srcRow)
+
+        // Style selector: Color Pulse / Beat Colors / Smooth Meter
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        MusicSyncStyle.values().forEachIndexed { idx, style ->
+            if (idx > 0) styleRow.addView(hSpacer(6))
+            val btn = Button(this).apply {
+                text = style.label
+                isAllCaps = false
+                textSize = 11.5f
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                minHeight = 0
+                minimumHeight = dp(34)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    musicStyle = style
+                    updateMusicSyncControls()
+                }
+            }
+            musicStyleButtons[style] = btn
+            styleRow.addView(btn)
+        }
+        musicSyncPanel.addView(styleRow)
+
+        // Beat Sensitivity slider
+        val sensHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val sensLabel = TextView(this).apply {
+            text = "Beat Sensitivity"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        musicSensValueText = TextView(this).apply {
+            text = "$musicSensitivity%"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+        }
+        sensHeader.addView(sensLabel)
+        sensHeader.addView(musicSensValueText)
+        musicSyncPanel.addView(sensHeader)
+
+        musicSensSeek = SeekBar(this).apply {
+            max = 99
+            progress = musicSensitivity - 1
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#EC4899"))
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    musicSensitivity = progress + 1
+                    musicEngine.sensitivity = musicSensitivity
+                    musicSensValueText.text = "$musicSensitivity%"
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    prefs.edit().putInt("music_sens", musicSensitivity).apply()
+                }
+            })
+        }
+        musicSyncPanel.addView(musicSensSeek)
+        card.addView(musicSyncPanel)
 
         return card
     }
@@ -996,6 +1179,13 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
 
         if (activeMode == ActiveMode.BEAT_TAP) {
             triggerBeatTapPulse()
+        } else if (activeMode == ActiveMode.MUSIC_SYNC) {
+            // Stay in Music Sync — switch to Color Pulse if user explicitly chose a color!
+            if (musicStyle == MusicSyncStyle.PARTY_BEAT) {
+                musicStyle = MusicSyncStyle.PULSE
+                updateMusicSyncControls()
+            }
+            sendColorPacket(BeatroProtocol.CMD_STAY, color, brightnessPercent, coalesced)
         } else {
             sendActiveColorMode(coalesced)
         }
@@ -1056,6 +1246,73 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
             ActiveMode.BEAT_TAP -> {
                 triggerBeatTapPulse()
             }
+            ActiveMode.MUSIC_SYNC -> {
+                ensureAudioPermissionThenStartMusicSync()
+            }
+        }
+    }
+
+    private fun ensureAudioPermissionThenStartMusicSync() {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startMusicSyncNow()
+    }
+
+    private fun startMusicSyncNow() {
+        lastMusicSentBright = -1
+        lastMusicSentColor = 0
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        MusicSyncService.start(this)
+        musicEngine.sensitivity = musicSensitivity
+        musicEngine.start(musicSource)
+        updateMusicSyncControls()
+        if (!ble.isConnected()) {
+            musicStatusText.text = "Audio meter active — tap Scan to connect your bracelet!"
+        }
+    }
+
+    private fun switchMusicSource(source: AudioSyncSource) {
+        musicSource = source
+        updateMusicSyncControls()
+        if (activeMode == ActiveMode.MUSIC_SYNC) {
+            ensureAudioPermissionThenStartMusicSync()
+        }
+    }
+
+    private fun updateMusicSyncControls() {
+        val isPhone = musicSource == AudioSyncSource.PHONE_AUDIO
+        musicSrcPhoneBtn.background = roundedBg(
+            if (isPhone) "#1D4ED8" else "#1E293B",
+            10,
+            if (isPhone) "#60A5FA" else "#334155",
+            1
+        )
+        musicSrcPhoneBtn.setTextColor(if (isPhone) Color.WHITE else Color.parseColor("#CBD5E1"))
+
+        musicSrcMicBtn.background = roundedBg(
+            if (!isPhone) "#1D4ED8" else "#1E293B",
+            10,
+            if (!isPhone) "#60A5FA" else "#334155",
+            1
+        )
+        musicSrcMicBtn.setTextColor(if (!isPhone) Color.WHITE else Color.parseColor("#CBD5E1"))
+
+        for ((style, btn) in musicStyleButtons) {
+            val active = style == musicStyle
+            btn.background = roundedBg(
+                if (active) "#7C3AED" else "#1A1E2E",
+                10,
+                if (active) "#C084FC" else "#282E45",
+                1
+            )
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#CBD5E1"))
+            btn.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
@@ -1076,6 +1333,11 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         beatFadeActive = false
         mainHandler.removeCallbacks(appLoopRunnable)
         mainHandler.removeCallbacks(beatDecayRunnable)
+        if (musicEngine.isRunning()) {
+            musicEngine.stop()
+        }
+        MusicSyncService.stop(this)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun sendActiveColorMode(coalesced: Boolean) {
@@ -1243,11 +1505,14 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         for ((mode, btn) in modeButtons) {
             val selected = mode == activeMode
             if (selected) {
-                btn.background = roundedBg("#2563EB", 12, "#60A5FA", 1)
+                val bg = if (mode == ActiveMode.MUSIC_SYNC) "#9333EA" else "#2563EB"
+                val stroke = if (mode == ActiveMode.MUSIC_SYNC) "#F472B6" else "#60A5FA"
+                btn.background = roundedBg(bg, 12, stroke, 1)
                 btn.setTextColor(Color.WHITE)
                 btn.setTypeface(null, Typeface.BOLD)
             } else {
-                btn.background = roundedBg("#1A1E2E", 12, "#282E45", 1)
+                val stroke = if (mode == ActiveMode.MUSIC_SYNC) "#6D28D9" else "#282E45"
+                btn.background = roundedBg("#1A1E2E", 12, stroke, 1)
                 btn.setTextColor(Color.parseColor("#CBD5E1"))
                 btn.setTypeface(null, Typeface.NORMAL)
             }
@@ -1259,6 +1524,7 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
             else -> View.GONE
         }
         beatTapPad.visibility = if (activeMode == ActiveMode.BEAT_TAP) View.VISIBLE else View.GONE
+        musicSyncPanel.visibility = if (activeMode == ActiveMode.MUSIC_SYNC) View.VISIBLE else View.GONE
     }
 
     private fun updateCompanyChips() {
@@ -1587,6 +1853,13 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
         when (state) {
             ConnectionState.DISCONNECTED -> {
                 stopAppEffects()
+                if (activeMode == ActiveMode.MUSIC_SYNC ||
+                    activeMode == ActiveMode.APP_CYCLE ||
+                    activeMode == ActiveMode.APP_PARTY
+                ) {
+                    activeMode = ActiveMode.SOLID
+                    updateModeButtons()
+                }
                 statusDot.background = roundedBg("#64748B", 10)
                 statusTitle.text = "Beatro Light"
                 statusSubtitle.text = "Disconnected • Tap Scan or touch NFC"
@@ -1653,6 +1926,86 @@ class MainActivity : AppCompatActivity(), BeatroBleManager.Listener {
     override fun onError(message: String) {
         onLog("ERR: $message")
         toast(message)
+    }
+
+    // -------------------------------------------------------------------------
+    // MusicBeatSyncEngine.Listener callbacks
+    // -------------------------------------------------------------------------
+
+    override fun onAudioFrame(level: Float, isBeat: Boolean, pulse: Float) {
+        if (activeMode != ActiveMode.MUSIC_SYNC || isLightOff) return
+
+        // On beat hit in Beat Colors mode, jump to a crisp contrasting concert hue
+        if (isBeat && musicStyle == MusicSyncStyle.PARTY_BEAT) {
+            val delta = 60f + Random.nextFloat() * 140f
+            lastMusicHue = (lastMusicHue + delta) % 360f
+            val nextColor = Color.HSVToColor(floatArrayOf(lastMusicHue, 1f, 1f))
+            currentBaseColor = nextColor
+            colorWheel.setColor(nextColor, notify = false)
+            updateColorReadouts(nextColor)
+        }
+
+        // Update live meter bar & BEAT indicator badge
+        val parentWidth = (musicMeterFill.parent as? View)?.width ?: 0
+        if (parentWidth > 0) {
+            val displayFill = when (musicStyle) {
+                MusicSyncStyle.BASS_GLOW -> level
+                else -> (level * 0.45f + pulse * 0.65f).coerceIn(0f, 1f)
+            }
+            val targetW = (parentWidth * displayFill).roundToInt().coerceIn(dp(4), parentWidth)
+            val lp = musicMeterFill.layoutParams
+            if (lp.width != targetW) {
+                lp.width = targetW
+                musicMeterFill.layoutParams = lp
+            }
+            musicMeterFill.background = roundedBgColor(currentBaseColor, 8)
+        }
+
+        if (isBeat || pulse > 0.6f) {
+            musicBeatBadge.background = roundedBgColor(currentBaseColor, 8, Color.WHITE, 1)
+            musicBeatBadge.setTextColor(Color.WHITE)
+        } else {
+            musicBeatBadge.background = roundedBg("#1E2235", 8, "#334155", 1)
+            musicBeatBadge.setTextColor(Color.parseColor("#94A3B8"))
+        }
+
+        if (!ble.isConnected()) return
+
+        // Map audio energy to bracelet brightness scaled by master brightness slider
+        val maxBright = brightnessPercent.coerceIn(10, 100)
+        val idleFloor = (maxBright * 0.10f).roundToInt().coerceAtLeast(4)
+        val targetBright = when (musicStyle) {
+            MusicSyncStyle.PULSE, MusicSyncStyle.PARTY_BEAT -> {
+                val energy = (pulse * 0.85f + level * 0.25f).coerceIn(0f, 1f)
+                (idleFloor + (maxBright - idleFloor) * energy).roundToInt()
+            }
+            MusicSyncStyle.BASS_GLOW -> {
+                val curved = (level * level * 0.4f + level * 0.6f).coerceIn(0f, 1f)
+                (idleFloor + (maxBright - idleFloor) * curved).roundToInt()
+            }
+        }.coerceIn(0, maxBright)
+
+        // Avoid redundant BLE spam during silence; always send on beat hits or meaningful change
+        val brightDelta = kotlin.math.abs(targetBright - lastMusicSentBright)
+        if (isBeat || currentBaseColor != lastMusicSentColor || brightDelta >= 5) {
+            lastMusicSentBright = targetBright
+            lastMusicSentColor = currentBaseColor
+            sendColorPacket(BeatroProtocol.CMD_STAY, currentBaseColor, targetBright, coalesced = true)
+        }
+    }
+
+    override fun onSourceActive(source: AudioSyncSource, note: String) {
+        musicSource = source
+        updateMusicSyncControls()
+        musicStatusText.setTextColor(Color.parseColor("#94A3B8"))
+        musicStatusText.text = note
+        onLog("Music Sync: $note")
+    }
+
+    override fun onSilenceWarning(message: String) {
+        if (activeMode != ActiveMode.MUSIC_SYNC) return
+        musicStatusText.setTextColor(Color.parseColor("#FBBF24"))
+        musicStatusText.text = message
     }
 
     private fun toast(msg: String) {

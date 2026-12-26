@@ -26,6 +26,13 @@
     <!-- Optional NFC tap-to-connect -->
     <uses-permission android:name="android.permission.NFC" />
 
+    <!-- Music Beat Sync (Phone Audio Visualizer + Microphone fallback + background keep-alive) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
@@ -51,5 +58,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".MusicSyncService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>
