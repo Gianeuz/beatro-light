@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Beatro Light — BLE Controller</title>
+  <style>
+    :root {
+      --bg: #0a0b10;
+      --card: #131622;
+      --border: #23283d;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --glow: #ff2d55;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+    }
+    .app { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 16px;
+    }
+    .glow-bar {
+      height: 4px;
+      border-radius: 4px;
+      background: var(--glow);
+      box-shadow: 0 0 18px var(--glow);
+      margin-bottom: 12px;
+      transition: background 0.12s, box-shadow 0.12s;
+    }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .between { justify-content: space-between; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #64748b; flex-shrink: 0; }
+    .dot.connected { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+    .title { font-size: 19px; font-weight: 700; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .badge {
+      font-size: 11px; font-weight: 700; color: #34d399;
+      background: #102a23; border: 1px solid #1d4d3e;
+      padding: 2px 8px; border-radius: 99px; display: none;
+    }
+    button {
+      border: 1px solid #334155;
+      background: #1a1e2e;
+      color: var(--text);
+      border-radius: 12px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.08s, background 0.12s;
+    }
+    button:active { transform: scale(0.97); }
+    button.primary { background: #2563eb; border-color: #60a5fa; color: #fff; }
+    button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+    button.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
+    .wheel-wrap { display: flex; justify-content: center; margin: 4px 0 12px; }
+    canvas#wheel { width: 250px; height: 250px; touch-action: none; cursor: crosshair; }
+    .swatch-preview {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 2px solid #fff; background: var(--glow); flex-shrink: 0;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .slider-block { margin-top: 14px; }
+    .slider-block input[type=range] { width: 100%; accent-color: #60a5fa; margin-top: 6px; }
+    .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 10px; }
+    .swatch {
+      aspect-ratio: 1; border-radius: 50%; border: 2px solid rgba(255,255,255,0.35);
+      cursor: pointer; transition: transform 0.1s;
+    }
+    .swatch:active { transform: scale(0.9); }
+    .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+    .section-title { font-size: 14px; font-weight: 700; color: #e2e8f0; }
+    .input-hex {
+      width: 100%; background: #0b0d14; color: #fff; border: 1px solid #252b3f;
+      border-radius: 10px; padding: 9px 10px; font-size: 12.5px; margin-top: 8px;
+    }
+    .log {
+      background: #090b10; border: 1px solid #1e2233; border-radius: 10px;
+      padding: 8px 10px; font-size: 11px; color: var(--muted);
+      max-height: 120px; overflow-y: auto; margin-top: 10px; white-space: pre-wrap;
+    }
+    details summary { cursor: pointer; color: var(--muted); font-size: 13.5px; font-weight: 600; }
+    .warn { font-size: 11.5px; color: #fbbf24; margin-top: 8px; display: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <div class="glow-bar" id="glowBar"></div>
+      <div class="row between">
+        <div>
+          <div class="row">
+            <span class="dot" id="statusDot"></span>
+            <span class="title" id="devName">Beatro Light</span>
+            <span class="badge" id="batBadge"></span>
+          </div>
+          <div class="sub" id="statusSub">Disconnected • Chrome Web Bluetooth</div>
+        </div>
+        <button class="primary" id="connectBtn">Connect</button>
+      </div>
+      <div class="warn" id="btWarn">Web Bluetooth requires Chrome on Android/Desktop over HTTPS or localhost.</div>
+    </div>
+
+    <div class="card">
+      <div class="wheel-wrap"><canvas id="wheel" width="500" height="500"></canvas></div>
+      <div class="row between">
+        <div class="row">
+          <div class="swatch-preview" id="preview"></div>
+          <div>
+            <div class="mono" style="font-weight:700" id="hexOut">#FF2D55</div>
+            <div class="mono sub" id="rgbOut">R 255  G 45  B 85</div>
+          </div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button id="whiteBtn">White</button>
+          <button id="offBtn" style="color:#fb7185">OFF</button>
+        </div>
+      </div>
+      <div class="slider-block">
+        <div class="row between">
+          <span class="sub" style="color:#cbd5e1">Brightness</span>
+          <strong id="brightVal">100%</strong>
+        </div>
+        <input type="range" id="brightSlider" min="0" max="100" value="100" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Quick Colors</div>
+      <div class="swatches" id="swatchGrid"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Modes & Effects</div>
+      <div class="modes" id="modesGrid">
+        <button data-mode="solid" class="active">Solid</button>
+        <button data-mode="strobe">Strobe</button>
+        <button data-mode="breathe">Breathe</button>
+        <button data-mode="fade">Fade</button>
+        <button data-mode="rainbow">Rainbow</button>
+        <button data-mode="cycle">Smooth Cycle</button>
+      </div>
+      <div class="slider-block" id="speedWrap" style="display:none">
+        <div class="row between">
+          <span class="sub" style="color:#cbd5e1">Effect Speed</span>
+          <strong id="speedVal">120</strong>
+        </div>
+        <input type="range" id="speedSlider" min="1" max="255" value="120" />
+      </div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Protocol Lab & Raw Hex</summary>
+        <div class="row" style="margin-top:10px; gap:6px; flex-wrap:wrap">
+          <button id="hdr00" class="active">Header 00 00</button>
+          <button id="hdr0F">Header 0F 00</button>
+          <button id="goodbyeBtn">BLEGOODBYE</button>
+        </div>
+        <input class="input-hex mono" id="rawHex" placeholder="e.g. 01 00 00 FF 00 00 01 2C" />
+        <div class="row" style="margin-top:8px; gap:8px">
+          <button class="primary" id="send1002">Send → 1002</button>
+          <button id="send1004">Send → 1004</button>
+        </div>
+        <div class="log mono" id="logBox">Ready.</div>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    const SERVICE_UUID = '8ec91001-f315-4f60-9fb8-838830daea50';
+    const LIGHT_UUID   = '8ec91002-f315-4f60-9fb8-838830daea50';
+    const EVENT_UUID   = '8ec91004-f315-4f60-9fb8-838830daea50';
+    const BATTERY_SVC  = 'battery_service';
+    const BATTERY_CHR  = 'battery_level';
+
+    const PRESETS = [
+      [255,20,20],[255,75,43],[255,145,0],[255,214,10],[132,255,0],[0,255,68],
+      [0,255,191],[0,212,255],[20,90,255],[148,0,255],[255,20,147],[255,255,255]
+    ];
+
+    let device = null, lightChar = null, eventChar = null;
+    let baseRgb = [255, 45, 85], brightness = 100, isOff = false;
+    let mode = 'solid', speed = 120, company = 0x00, artist = 0x00;
+    let inFlight = false, pendingLight = null, lastSend = 0, cycleTimer = null, cycleHue = 0;
+
+    if (!navigator.bluetooth) document.getElementById('btWarn').style.display = 'block';
+
+    const logBox = document.getElementById('logBox');
+    function log(msg) {
+      const t = new Date().toTimeString().slice(0, 8);
+      logBox.textContent = `[${t}] ${msg}\n` + logBox.textContent.slice(0, 1400);
+    }
+    const toHex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+
+    async function writeChar(ch, bytes) {
+      if (!ch) return;
+      inFlight = true;
+      try {
+        await ch.writeValueWithResponse(bytes);
+        log(`TX [${ch === eventChar ? '1004' : '1002'}] ${toHex(bytes)}`);
+      } catch (e) {
+        log('Write err: ' + e.message);
+      } finally {
+        inFlight = false;
+        if (pendingLight) {
+          const next = pendingLight;
+          pendingLight = null;
+          setTimeout(() => writeChar(lightChar, next), 45);
+        }
+      }
+    }
+
+    function sendLightCoalesced(bytes) {
+      if (!lightChar) return;
+      const now = performance.now();
+      if (inFlight || now - lastSend < 55) {
+        pendingLight = bytes;
+        return;
+      }
+      lastSend = now;
+      writeChar(lightChar, bytes);
+    }
+
+    function buildLight(cmd, r, g, b) {
+      const f = (isOff ? 0 : brightness) / 100;
+      return new Uint8Array([cmd, company, artist, Math.round(r*f), Math.round(g*f), Math.round(b*f), 0x01, 0x2c]);
+    }
+
+    function sendActive(coalesced = false) {
+      const cmdMap = { solid: 1, strobe: 2, breathe: 3, fade: 4 };
+      const bytes = buildLight(cmdMap[mode] || 1, ...baseRgb);
+      coalesced ? sendLightCoalesced(bytes) : writeChar(lightChar, bytes);
+    }
+
+    function sendRainbow() {
+      const p = new Uint8Array(20);
+      p[0] = 0x71;
+      p[14] = speed;
+      p[19] = Math.max(10, Math.round(brightness * 2.55));
+      writeChar(eventChar, p);
+    }
+
+    function stopCycle() {
+      if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+    }
+
+    function updateReadout() {
+      const [r, g, b] = baseRgb;
+      const hex = '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('').toUpperCase();
+      const f = (isOff ? 0 : brightness) / 100;
+      document.getElementById('hexOut').textContent = hex;
+      document.getElementById('rgbOut').textContent = `R ${Math.round(r*f)}  G ${Math.round(g*f)}  B ${Math.round(b*f)}`;
+      document.documentElement.style.setProperty('--glow', isOff ? '#334155' : hex);
+      document.getElementById('preview').style.background = hex;
+    }
+
+    // Draw HSV color wheel
+    const canvas = document.getElementById('wheel');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, CX = W/2, CY = W/2, R = W/2 - 24;
+    const wheelOff = document.createElement('canvas');
+    wheelOff.width = W; wheelOff.height = W;
+    const octx = wheelOff.getContext('2d');
+    const img = octx.createImageData(W, W);
+    for (let y = 0; y < W; y++) {
+      for (let x = 0; x < W; x++) {
+        const dx = x - CX, dy = y - CY, d = Math.hypot(dx, dy);
+        if (d <= R) {
+          let h = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+          const s = d / R;
+          const [r, g, b] = hsvToRgb(h, s, 1);
+          const idx = (y * W + x) * 4;
+          img.data[idx] = r; img.data[idx+1] = g; img.data[idx+2] = b; img.data[idx+3] = 255;
+        }
+      }
+    }
+    octx.putImageData(img, 0, 0);
+
+    let thumbHue = 350, thumbSat = 0.82;
+    function drawWheel() {
+      ctx.clearRect(0, 0, W, W);
+      ctx.drawImage(wheelOff, 0, 0);
+      const rad = thumbHue * Math.PI / 180;
+      const tx = CX + Math.cos(rad) * thumbSat * R;
+      const ty = CY + Math.sin(rad) * thumbSat * R;
+      ctx.beginPath(); ctx.arc(tx, ty, 20, 0, Math.PI * 2);
+      ctx.fillStyle = `rgb(${baseRgb.join(',')})`; ctx.fill();
+      ctx.lineWidth = 6; ctx.strokeStyle = '#fff'; ctx.stroke();
+    }
+    function hsvToRgb(h, s, v) {
+      const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
+      let [r,g,b] = h < 60 ? [c,x,0] : h < 120 ? [x,c,0] : h < 180 ? [0,c,x] : h < 240 ? [0,x,c] : h < 300 ? [x,0,c] : [c,0,x];
+      return [Math.round((r+m)*255), Math.round((g+m)*255), Math.round((b+m)*255)];
+    }
+    function rgbToHsv(r, g, b) {
+      r/=255; g/=255; b/=255;
+      const max = Math.max(r,g,b), min = Math.min(r,g,b), d = max - min;
+      let h = 0;
+      if (d) h = max === r ? ((g-b)/d + 6) % 6 : max === g ? (b-r)/d + 2 : (r-g)/d + 4;
+      return [h * 60, max ? d / max : 0, max];
+    }
+
+    function pickFromPointer(e, coalesced) {
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (W / rect.width);
+      const y = (e.clientY - rect.top) * (W / rect.height);
+      const dx = x - CX, dy = y - CY;
+      thumbSat = Math.min(1, Math.hypot(dx, dy) / R);
+      thumbHue = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+      baseRgb = hsvToRgb(thumbHue, thumbSat, 1);
+      isOff = false;
+      stopCycle();
+      if (mode === 'rainbow' || mode === 'cycle') setModeUI('solid');
+      drawWheel(); updateReadout(); sendActive(coalesced);
+    }
+
+    let dragging = false;
+    canvas.addEventListener('pointerdown', e => { dragging = true; canvas.setPointerCapture(e.pointerId); pickFromPointer(e, true); });
+    canvas.addEventListener('pointermove', e => { if (dragging) pickFromPointer(e, true); });
+    canvas.addEventListener('pointerup', e => { if (dragging) { dragging = false; pickFromPointer(e, false); } });
+
+    // Swatches
+    const sg = document.getElementById('swatchGrid');
+    PRESETS.forEach(rgb => {
+      const el = document.createElement('div');
+      el.className = 'swatch';
+      el.style.background = `rgb(${rgb.join(',')})`;
+      el.onclick = () => {
+        baseRgb = [...rgb];
+        [thumbHue, thumbSat] = rgbToHsv(...rgb);
+        isOff = false; stopCycle();
+        if (mode === 'rainbow' || mode === 'cycle') setModeUI('solid');
+        drawWheel(); updateReadout(); sendActive(false);
+      };
+      sg.appendChild(el);
+    });
+
+    function setModeUI(m) {
+      mode = m;
+      document.querySelectorAll('#modesGrid button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+      document.getElementById('speedWrap').style.display = (m === 'rainbow' || m === 'cycle') ? 'block' : 'none';
+    }
+
+    document.querySelectorAll('#modesGrid button').forEach(btn => {
+      btn.onclick = () => {
+        stopCycle(); isOff = false;
+        setModeUI(btn.dataset.mode);
+        if (mode === 'rainbow') sendRainbow();
+        else if (mode === 'cycle') {
+          cycleHue = thumbHue;
+          cycleTimer = setInterval(() => {
+            cycleHue = (cycleHue + 2 + speed / 22) % 360;
+            thumbHue = cycleHue; thumbSat = 1;
+            baseRgb = hsvToRgb(cycleHue, 1, 1);
+            drawWheel(); updateReadout();
+            sendLightCoalesced(buildLight(1, ...baseRgb));
+          }, 85);
+        } else sendActive(false);
+      };
+    });
+
+    document.getElementById('brightSlider').oninput = e => {
+      brightness = Number(e.target.value);
+      document.getElementById('brightVal').textContent = brightness + '%';
+      isOff = brightness === 0;
+      updateReadout();
+      if (mode === 'rainbow') sendRainbow();
+      else if (mode !== 'cycle') sendActive(true);
+    };
+    document.getElementById('speedSlider').oninput = e => {
+      speed = Number(e.target.value);
+      document.getElementById('speedVal').textContent = speed;
+      if (mode === 'rainbow') sendRainbow();
+    };
+    document.getElementById('whiteBtn').onclick = () => {
+      baseRgb = [255,255,255]; thumbSat = 0; isOff = false; stopCycle();
+      drawWheel(); updateReadout(); sendActive(false);
+    };
+    document.getElementById('offBtn').onclick = () => {
+      isOff = !isOff; stopCycle();
+      document.getElementById('offBtn').textContent = isOff ? 'ON' : 'OFF';
+      updateReadout();
+      sendActive(false);
+    };
+
+    document.getElementById('hdr00').onclick = () => { company = 0x00; artist = 0x00; hdr00.classList.add('active'); hdr0F.classList.remove('active'); sendActive(false); };
+    document.getElementById('hdr0F').onclick = () => { company = 0x0F; artist = 0x00; hdr0F.classList.add('active'); hdr00.classList.remove('active'); sendActive(false); };
+    document.getElementById('goodbyeBtn').onclick = () => {
+      const p = new Uint8Array([0x0F,0,0,0,0,0,0,0,0,0,0x42,0x4C,0x45,0x47,0x4F,0x4F,0x44,0x42,0x59,0x45]);
+      writeChar(eventChar, p);
+    };
+    function sendHexTo(ch) {
+      const clean = document.getElementById('rawHex').value.replace(/0x/gi,'').replace(/[^0-9a-f]/gi,'');
+      if (!clean || clean.length % 2) return log('Invalid hex');
+      const u8 = new Uint8Array(clean.match(/.{2}/g).map(h => parseInt(h, 16)));
+      stopCycle(); writeChar(ch, u8);
+    }
+    document.getElementById('send1002').onclick = () => sendHexTo(lightChar);
+    document.getElementById('send1004').onclick = () => sendHexTo(eventChar);
+
+    document.getElementById('connectBtn').onclick = async () => {
+      if (device && device.gatt.connected) {
+        stopCycle(); device.gatt.disconnect(); return;
+      }
+      try {
+        device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'BLB' }, { services: [SERVICE_UUID] }],
+          optionalServices: [SERVICE_UUID, BATTERY_SVC]
+        });
+        device.addEventListener('gattserverdisconnected', () => {
+          stopCycle(); lightChar = null; eventChar = null;
+          document.getElementById('statusDot').classList.remove('connected');
+          document.getElementById('statusSub').textContent = 'Disconnected';
+          document.getElementById('connectBtn').textContent = 'Connect';
+          document.getElementById('connectBtn').className = 'primary';
+          document.getElementById('batBadge').style.display = 'none';
+          log('Disconnected.');
+        });
+        log('Connecting to ' + (device.name || 'BEATRO') + '...');
+        const server = await device.gatt.connect();
+        const svc = await server.getPrimaryService(SERVICE_UUID);
+        lightChar = await svc.getCharacteristic(LIGHT_UUID);
+        try { eventChar = await svc.getCharacteristic(EVENT_UUID); } catch {}
+        try {
+          const bSvc = await server.getPrimaryService(BATTERY_SVC);
+          const bChr = await bSvc.getCharacteristic(BATTERY_CHR);
+          const dv = await bChr.readValue();
+          const pct = dv.getUint8(0);
+          if (pct <= 100) {
+            const b = document.getElementById('batBadge');
+            b.textContent = pct + '%'; b.style.display = 'inline-block';
+          }
+        } catch {}
+        document.getElementById('devName').textContent = device.name || 'BEATRO Band';
+        document.getElementById('statusDot').classList.add('connected');
+        document.getElementById('statusSub').textContent = 'Connected • Ready';
+        document.getElementById('connectBtn').textContent = 'Disconnect';
+        document.getElementById('connectBtn').className = 'danger';
+        log('Connected! Ready to control colors.');
+        sendActive(false);
+      } catch (e) {
+        log('Connect error: ' + e.message);
+      }
+    };
+
+    drawWheel(); updateReadout();
+  </script>
+</body>
+</html>
